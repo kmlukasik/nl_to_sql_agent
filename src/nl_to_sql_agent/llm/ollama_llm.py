@@ -20,13 +20,16 @@ class OllamaLLM:
         self.options = {"temperature": temperature, "num_ctx": num_ctx, "seed": seed}
         self.client = ollama.Client()
 
-    def chat(self, messages: list[dict]) -> LLMResponse:
+    def chat(self, messages: list[dict], stop: list[str] | None = None) -> LLMResponse:
+        options = dict(self.options)
+        if stop:
+            options["stop"] = stop
         t0 = time.perf_counter()
         r = self.client.chat(
             model=self.model,
             messages=messages,
             think=self.think,
-            options=self.options,
+            options=options,
         )
         return LLMResponse(
             text=r.message.content or "",
