@@ -1,0 +1,5 @@
+{
+  "247": "flight_2: flights.SourceAirport ma spacje na poczatku (' APG'), gold zwraca 0 wierszy",
+  "251": "flight_2: join flights.SourceAirport = airports.AirportCode nigdy sie nie zgadza (spacja), gold zwraca 0 wierszy",
+  "221": "flight_2: join flights.DestAirport = airports.AirportCode nigdy sie nie zgadza (spacja), gold zwraca 0 wierszy"
+}

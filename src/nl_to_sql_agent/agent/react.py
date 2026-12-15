@@ -1,7 +1,7 @@
 from collections import Counter
 from dataclasses import dataclass, field
 
-from nl_to_sql_agent.agent.parser import parse_step
+from nl_to_sql_agent.agent.parser import parse_final, parse_step
 from nl_to_sql_agent.agent.tools import Toolbox
 from nl_to_sql_agent.llm.base import LLM
 
@@ -22,13 +22,21 @@ Tools:
 - describe_table: columns, types and foreign keys of a table (input: table name)
 - sample_rows: shows 3 example rows of a table (input: table name)
 - run_sql: executes ONE SQLite SELECT query (input: the query)
-- final_answer: ends the task (input: the answer in natural language)
+- final_answer: ends the task. The input has two parts:
+SQL: <the single SELECT query that answers the question>
+ANSWER: <the answer in natural language>
 
-Rules:
+Rules for the final SQL:
+- It must be ONE self-contained query that returns exactly what was asked. Never copy values from earlier observations (ids, names) into it; use joins and subqueries instead.
+- Select only the columns the question asks for, in the order asked. Do not add extra columns (counts, ids, names) unless requested. For "which X has the most/least ..." return only X, not the count.
+- Prefer existing columns of the schema over recomputing them.
+- For "both A and B", "either A or B" and "not ... any" use INTERSECT, UNION, EXCEPT or NOT IN, not OR / != on a single row.
+
+Rules for working:
 - Use only tables and columns that exist in the schema.
 - If run_sql returns an error, read it carefully and fix the query.
-- If a query returns 0 rows, the filter values are probably wrong (spelling, letter case, format). Check real values with sample_rows or SELECT DISTINCT and retry.
-- Before final_answer, make sure your last successful run_sql query answers exactly the question that was asked.
+- If a query returns 0 rows, the filter value is probably written differently in the data (letter case, spaces, format). Look at real values with SELECT DISTINCT <column> ... LIMIT 20, then retry with a case-insensitive comparison (LOWER, LIKE) or TRIM.
+- Before final_answer, check that the final SQL answers exactly the question.
 - Base the answer only on query results, never invent data. Answer in the language of the question.
 
 Example:
@@ -41,6 +49,11 @@ Action Input: SELECT COUNT(*) FROM singer
 FORMAT_ERROR = (
     "ERROR: could not parse your reply. Use exactly:\n"
     "Thought: ...\nAction: <tool name>\nAction Input: <input>"
+)
+FINAL_FORMAT_ERROR = (
+    "ERROR: final_answer must contain two parts:\n"
+    "SQL: <the single query that answers the question>\n"
+    "ANSWER: <answer in natural language>"
 )
 REPEAT_WARNING = (
     "WARNING: you already executed this exact action. Do not repeat it: "
@@ -120,8 +133,20 @@ class ReActAgent:
                 continue
 
             if parsed.action == "final_answer":
-                log(parsed.thought, parsed.action, parsed.action_input, "")
-                return AgentResult(question, parsed.action_input, last_ok_sql, True, steps)
+                sql, answer = parse_final(parsed.action_input)
+                obs, out = None, None
+                if not sql or not answer:
+                    obs = FINAL_FORMAT_ERROR
+                else:
+                    out = self.tools.call("run_sql", sql)
+                    if out.sql_status == "error":
+                        obs = f"ERROR: your final SQL failed. {out.observation}"
+                if obs:
+                    log(parsed.thought, parsed.action, parsed.action_input, obs)
+                    messages.append({"role": "user", "content": f"Observation: {obs}"})
+                    continue
+                log(parsed.thought, parsed.action, parsed.action_input, "", out.sql_status)
+                return AgentResult(question, answer, sql, True, steps)
 
             key = (parsed.action, " ".join(parsed.action_input.split()))
             seen[key] += 1

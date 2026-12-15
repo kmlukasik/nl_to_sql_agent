@@ -2,7 +2,7 @@ import sqlite3
 
 import pytest
 
-from nl_to_sql_agent.agent.parser import parse_step
+from nl_to_sql_agent.agent.parser import parse_final, parse_step
 from nl_to_sql_agent.agent.react import ReActAgent
 from nl_to_sql_agent.agent.tools import Toolbox
 from nl_to_sql_agent.db.executor import connect_readonly
@@ -39,21 +39,37 @@ def test_parse_garbage():
     assert parse_step("I think the answer is 2") is None
 
 
+def test_parse_final():
+    sql, ans = parse_final("SQL: SELECT COUNT(*) FROM singer\nANSWER: There are 2 singers.")
+    assert sql == "SELECT COUNT(*) FROM singer"
+    assert ans == "There are 2 singers."
+
+
+def test_parse_final_with_fence():
+    sql, ans = parse_final("SQL: ```sql\nSELECT 1\n```\nANSWER: one")
+    assert sql == "SELECT 1" and ans == "one"
+
+
+def test_parse_final_missing_parts():
+    assert parse_final("just text") == (None, "")
+
+
 def test_self_correction(toolbox):
     llm = FakeLLM([
         "Thought: a\nAction: run_sql\nAction Input: SELECT nope FROM singer",
         "Thought: fix\nAction: run_sql\nAction Input: SELECT COUNT(*) FROM singer",
-        "Thought: done\nAction: final_answer\nAction Input: There are 2 singers.",
+        "Thought: done\nAction: final_answer\nAction Input: SQL: SELECT COUNT(*) FROM singer\nANSWER: There are 2 singers.",
     ])
     res = ReActAgent(llm, toolbox).run("How many singers?")
     assert res.success and res.final_sql == "SELECT COUNT(*) FROM singer"
+    assert res.answer == "There are 2 singers."
     assert [s.sql_status for s in res.steps][:2] == ["error", "ok"]
 
 
 def test_format_error_then_recover(toolbox):
     llm = FakeLLM([
         "no format at all",
-        "Thought: ok\nAction: final_answer\nAction Input: unknown",
+        "Thought: ok\nAction: final_answer\nAction Input: SQL: SELECT 1\nANSWER: one",
     ])
     res = ReActAgent(llm, toolbox).run("?")
     assert res.success and res.iterations == 2
@@ -68,7 +84,25 @@ def test_iteration_limit(toolbox):
 def test_write_blocked(toolbox):
     llm = FakeLLM([
         "Thought: x\nAction: run_sql\nAction Input: DROP TABLE singer",
-        "Thought: y\nAction: final_answer\nAction Input: cannot",
+        "Thought: y\nAction: final_answer\nAction Input: SQL: SELECT 1\nANSWER: cannot",
     ])
     res = ReActAgent(llm, toolbox).run("?")
     assert res.steps[0].sql_status == "error"
+
+
+def test_final_requires_sql(toolbox):
+    llm = FakeLLM([
+        "Thought: x\nAction: final_answer\nAction Input: just text",
+        "Thought: y\nAction: final_answer\nAction Input: SQL: SELECT COUNT(*) FROM singer\nANSWER: 2",
+    ])
+    res = ReActAgent(llm, toolbox).run("?")
+    assert res.success and res.iterations == 2
+
+
+def test_final_sql_error_rejected(toolbox):
+    llm = FakeLLM([
+        "Thought: x\nAction: final_answer\nAction Input: SQL: SELECT nope FROM singer\nANSWER: 2",
+        "Thought: y\nAction: final_answer\nAction Input: SQL: SELECT COUNT(*) FROM singer\nANSWER: 2",
+    ])
+    res = ReActAgent(llm, toolbox).run("?")
+    assert res.success and res.final_sql == "SELECT COUNT(*) FROM singer"
