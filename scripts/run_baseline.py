@@ -3,6 +3,8 @@ import json
 import re
 from pathlib import Path
 
+import pandas as pd
+
 from nl_to_sql_agent.db.executor import connect_readonly, run_select
 from nl_to_sql_agent.db.schema import SchemaInspector
 from nl_to_sql_agent.eval.metrics import execution_match
@@ -13,6 +15,13 @@ PROMPT = """You are an expert SQLite analyst. Given the database schema, write O
 
 Schema:
 {schema}
+
+Rules for the SQL:
+- It must be ONE self-contained query that returns exactly what was asked.
+- Select only the columns the question asks for, in the order asked. Do not add extra columns (counts, ids, names) unless requested. For "which X has the most/least ..." return only X, not the count.
+- Prefer existing columns of the schema over recomputing them.
+- For "both A and B", "either A or B" and "not ... any" use INTERSECT, UNION, EXCEPT or NOT IN, not OR / != on a single row.
+- Use only tables and columns that exist in the schema.
 
 Question: {question}"""
 
@@ -41,7 +50,9 @@ with (out_dir / "results.jsonl").open("w", encoding="utf-8") as f:
     for k, ex in enumerate(examples, 1):
         conn = connect_readonly(ex.db_path)
         schema = SchemaInspector(conn).schema_summary()
-        resp = llm.chat([{"role": "user", "content": PROMPT.format(schema=schema, question=ex.question)}])
+        resp = llm.chat(
+            [{"role": "user", "content": PROMPT.format(schema=schema, question=ex.question)}]
+        )
         sql = extract_sql(resp.text)
         res = run_select(conn, sql)
         rec = {
@@ -56,8 +67,10 @@ with (out_dir / "results.jsonl").open("w", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         print(f"[{k}/{len(examples)}] ex={rec['ex']} {ex.question[:60]}")
 
-import pandas as pd
 df = pd.read_json(out_dir / "results.jsonl", lines=True)
 v = df[df["ex"].notna()]
-print(f"\nBASELINE EX: {v['ex'].mean():.1%} | Valid SQL: {df['valid_sql'].mean():.1%} | "
-      f"śr. czas: {df['latency_s'].mean():.1f}s | tokeny in/out: {df['tokens_in'].mean():.0f}/{df['tokens_out'].mean():.0f}")
+print(
+    f"\nBASELINE EX: {v['ex'].mean():.1%} | Valid SQL: {df['valid_sql'].mean():.1%} | "
+    f"śr. czas: {df['latency_s'].mean():.1f}s | "
+    f"tokeny in/out: {df['tokens_in'].mean():.0f}/{df['tokens_out'].mean():.0f}"
+)
